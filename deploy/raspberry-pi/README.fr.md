@@ -137,6 +137,20 @@ docker compose ps
 
 Tous les services doivent être `running`. En cas de souci : `docker compose logs -f localkit` (ou le nom du service).
 
+### Première fois seulement : créer la base de données LocalKit
+
+LocalKit ne crée pas sa base tout seul. Sans elle, il reste « unhealthy » avec l'erreur `Database file ... does not exist`.
+
+```bash
+docker compose exec localkit sh -c "touch storage/database/localkit.sqlite && php artisan migrate --force"
+```
+
+```bash
+docker compose restart localkit
+```
+
+Après 1 à 2 minutes, `docker compose ps localkit` doit afficher `(healthy)`.
+
 ## 7. Configurer AdGuard Home (le DNS)
 
 C'est ce qui fait croire aux appareils Petkit qu'ils parlent au cloud Petkit alors qu'ils parlent à LocalKit.
@@ -199,7 +213,7 @@ Pour couper le diagnostic après : `LOCALKIT_SANDTRAY_DIAGNOSTICS=false` dans `d
 ## Mises à jour
 
 ```bash
-cd ~/localkit && git pull && cd deploy/raspberry-pi && docker compose pull && docker compose up -d --build
+cd ~/localkit && git pull && cd deploy/raspberry-pi && docker compose pull && docker compose up -d --build && docker compose exec localkit php artisan migrate --force
 ```
 
 ## Sauvegardes (vers le NAS)
