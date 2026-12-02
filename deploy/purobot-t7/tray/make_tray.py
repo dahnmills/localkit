@@ -84,6 +84,17 @@ def build(p):
         ring = (rounded_rect(L + 2 * p.flange, W + 2 * p.flange, p.radius + p.flange, p.segments)
                 - rounded_rect(L - 2 * p.wall, W - 2 * p.wall, p.radius - p.wall, p.segments))
         tray = tray + m3d.Manifold.extrude(ring, p.flange_t).translate([0, 0, H - p.flange_t])
+        # 45 degree chamfer under the flange so it prints without supports.
+        z1 = H - p.flange_t
+        z0 = max(p.floor, z1 - 1.25 * p.flange)  # a bit steeper than 45 degrees, with margin
+        k0 = p.taper * (1 - z0 / H)  # how far the tapered wall is inset at z0
+        k1 = p.taper * (1 - z1 / H)
+        skirt = tapered_block(
+            rounded_rect(L - 2 * k0, W - 2 * k0, p.radius - k0, p.segments),
+            rounded_rect(L + 2 * (p.flange - k1) + 2 * k1, W + 2 * p.flange, p.radius + p.flange, p.segments),
+            z1 - z0 + 0.01,
+        ).translate([0, 0, z0])
+        tray = tray + (skirt - inner)
     return tray
 
 
@@ -129,8 +140,13 @@ def build_trap_frame(p):
     for i, (y0, y1) in enumerate(segs):
         if i % 2 == 0:  # even segments belong to the frame
             frame = frame + _y_bar(ax, az, r, y0, y1)
-            # web joining the knuckle to the back plate
-            frame = frame + m3d.Manifold.cube([L - t - ax + 0.01, y1 - y0, 2 * r]).translate([ax, y0, az - r])
+            # Web joining the knuckle to the back plate, with a 45 degree underside
+            # (a triangle) so the knuckle prints without supports.
+            reach = L - t - ax + 0.01
+            web2d = m3d.CrossSection([[(ax, az - r), (L - t + 0.01, az - r - reach),
+                                       (L - t + 0.01, az + r), (ax, az + r)]])
+            frame = frame + (m3d.Manifold.extrude(web2d, y1 - y0).rotate([90, 0, 0])
+                             .translate([0, y1, 0]))
     if p.axle_d > 0:
         frame = frame - _y_bar(ax, az, p.axle_d / 2, -unit_w, unit_w)
     return frame
@@ -223,7 +239,10 @@ def main():
         p.trap_gap = max(0.4, p.trap_gap * k)
         tray = build(p)
         unit_w = trap_dims(p)[0]
-        unit = build_trap_frame(p) + build_trap_flap(p, assembled=True)
+        # Shape check only: solid wedges (no hinge, no pocket) so it prints without supports.
+        tri = m3d.CrossSection([[(0, 0), (p.trap_len, 0), (p.trap_len, p.trap_h)]])
+        unit = (m3d.Manifold.extrude(tri, unit_w).rotate([90, 0, 0])
+                .translate([0, unit_w / 2, 0]))
         end_x = p.length / 2 - p.taper - p.wall - p.trap_gap
         for yc in (-(unit_w / 2 + 0.25), unit_w / 2 + 0.25):
             u = unit.translate([0, yc, 0])
