@@ -37,3 +37,9 @@ hard to undo (device firmware, network, deleting data), explain it in one line a
    "Je sors"/"Je rentre", litter card, night mode, alerts only when needed.
    Plan: custom theme + a custom Lovelace card in `/config/www` (no HACS needed), scenes and
    automations in YAML.
+3. Second tablet screen (artboard "V3 - volets & ambiances"): electric roller shutters
+   (planned LoraTap modules, Zigbee version preferred -> needs a Zigbee USB dongle on the Pi +
+   ZHA or Zigbee2MQTT) drawn as windows whose shutter follows the real position, with
+   up/stop/down + slider + "Tout ouvrir / Mi-ombre / Tout fermer"; per-room Hue scene picker
+   (colour swatches) + brightness; "Synchro TV" toggle (Hue entertainment area / Sync Box,
+   depending on the user's hardware - ask).
