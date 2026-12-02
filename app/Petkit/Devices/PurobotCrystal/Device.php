@@ -6,6 +6,7 @@ use stdClass;
 use Throwable;
 use App\DTOs\PetkitDTOInterface;
 use App\Helpers\JsonHelper;
+use App\Helpers\SandtrayDiagnostics;
 use App\Helpers\Time;
 use App\Homeassistant\EventPublisher;
 use App\Homeassistant\HomeassistantTopic;
@@ -81,6 +82,11 @@ class Device implements DeviceDefinition, Snapshot, BluetoothProxyInterface
                 // The IP address is not a separate field here either - it's embedded in `other`, parsed in updateConfiguration().
                 // This is the only topic driving `working_state` for this device: presence of `workState` means cleaning is in progress.
                 $state = $message?->params;
+
+                SandtrayDiagnostics::log('property/post', [
+                    'device_id' => $device->id,
+                    'params' => $state,
+                ]);
 
                 $device->update([
                     'working_state' => isset($state->workState) ? DeviceStates::CLEANING->value : DeviceStates::IDLE->value,
@@ -195,6 +201,11 @@ class Device implements DeviceDefinition, Snapshot, BluetoothProxyInterface
             sprintf('/sys/%s/%s/thing/event/error_start/post', $this->device->productKey(), $this->device->deviceName()) => function (DeviceModel $device, string $topic, stdClass|null $message) {
                 $content = json_decode($message?->params?->content ?? '{}', true);
 
+                SandtrayDiagnostics::log('error_start', [
+                    'device_id' => $device->id,
+                    'params' => $message?->params,
+                ]);
+
                 if (isset($message->params->event_id)) {
                     History::updateOrCreate(['messageId' => $message->params->event_id], [
                         'pet_id' => null,
@@ -208,6 +219,11 @@ class Device implements DeviceDefinition, Snapshot, BluetoothProxyInterface
                 $device->update(['error' => $content['err'] ?? null]);
             },
             sprintf('/sys/%s/%s/thing/event/error_over/post', $this->device->productKey(), $this->device->deviceName()) => function (DeviceModel $device, string $topic, stdClass|null $message) {
+                SandtrayDiagnostics::log('error_over', [
+                    'device_id' => $device->id,
+                    'params' => $message?->params,
+                ]);
+
                 $this->mergeHistory($message?->params?->event_id, $message?->params?->content);
                 EventPublisher::publish($device, 'error_over');
 

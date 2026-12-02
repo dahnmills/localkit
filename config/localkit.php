@@ -84,4 +84,18 @@ return [
         // Laravel filesystem disk the emulation routes read/write objects on.
         'disk' => env('LOCALKIT_STORAGE_DISK', 'localkit_storage'),
     ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Purobot Crystal (T7) sand tray diagnostics
+    |--------------------------------------------------------------------------
+    |
+    | The T7 reads an NFC tag on its crystal tray and calls
+    | `dev_sand_tray_auth` to validate it. When enabled, every such request
+    | and every raw T7 state/error payload is written to
+    | storage/logs/sandtray-*.log (visible on the Logs page) so we can see
+    | how the firmware behaves when the tag is missing or unreadable.
+    |
+    */
+    'sandtray_diagnostics' => (bool) env('LOCALKIT_SANDTRAY_DIAGNOSTICS', true),
 ];
