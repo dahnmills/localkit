@@ -6,13 +6,13 @@ original tray and set them (command-line flags or the DEFAULTS dict).
 
 Shape: rounded-rectangle tray, tapered walls (so it stacks and the crystals
 slide when the drum tips), a flat flange around the top rim, and optional
-small feet. If the tray is bigger than the print bed, --split N cuts it into N
-parts along its length; each seam gets a lap joint (half-thickness tongue)
-to glue.
+small feet. If the tray is bigger than the print bed, --bed SIZE (e.g. 256 for a Bambu
+Lab X1 Carbon) cuts it into a grid of parts that fit; each seam gets a lap
+joint (half-thickness floor tongue) to glue. --split_x / --split_y force it.
 
 Usage:
   pip install trimesh manifold3d
-  python3 make_tray.py --length 400 --width 300 --height 60 --split 2
+  python3 make_tray.py --length 400 --width 300 --height 60 --bed 256
 Writes tray.stl (or tray_part1.stl, tray_part2.stl ... when split).
 """
 import argparse
@@ -31,7 +31,9 @@ DEFAULTS = dict(
     radius=18.0,       # outer corner radius at the rim
     flange=8.0,        # flange width around the rim (0 = none)
     flange_t=2.4,      # flange thickness
-    split=1,           # number of parts along the length
+    split_x=1,         # number of parts along the length
+    split_y=1,         # number of parts along the width
+    bed=0.0,           # printer bed size (square); >0 picks split_x/split_y automatically
     lap=12.0,          # lap joint length at each seam
     segments=48,       # roundness of the corners
 )
@@ -73,27 +75,36 @@ def build(p):
 
 
 def split_parts(tray, p):
-    """Cut along X into p.split parts; each seam gets a half-thickness lap joint."""
-    if p.split <= 1:
+    """Cut into a grid of split_x * split_y parts; each seam gets a lap joint:
+    the floor of one side reaches past the seam at half thickness, the
+    neighbour is notched to match, so the parts overlap and can be glued."""
+    nx, ny = max(1, p.split_x), max(1, p.split_y)
+    if nx == 1 and ny == 1:
         return [tray]
     big = 10 * max(p.length, p.width, p.height)
-    total = p.length + 2 * p.flange
-    edges = [-total / 2 + i * total / p.split for i in range(p.split + 1)]
+    tx, ty = p.length + 2 * p.flange, p.width + 2 * p.flange
+    xs = [-tx / 2 + i * tx / nx for i in range(nx + 1)]
+    ys = [-ty / 2 + j * ty / ny for j in range(ny + 1)]
+    half = p.floor / 2
+    lower = m3d.Manifold.cube([big, big, half]).translate([-big / 2, -big / 2, 0])
+
+    def box(x0, x1, y0, y1, z0=-big / 4, h=big):
+        return m3d.Manifold.cube([x1 - x0, y1 - y0, h]).translate([x0, y0, z0])
+
     parts = []
-    for i in range(p.split):
-        x0, x1 = edges[i], edges[i + 1]
-        box = m3d.Manifold.cube([x1 - x0, big, big]).translate([x0, -big / 2, -big / 4])
-        part = tray ^ box
-        # Lap joint: the left part keeps a lower tongue past the seam, the right one
-        # loses that same volume, so they overlap and can be glued.
-        if i < p.split - 1:
-            tongue = m3d.Manifold.cube([p.lap, big, big]).translate([x1, -big / 2, -big / 4])
-            lower = m3d.Manifold.cube([big, big, p.floor / 2]).translate([-big / 2, -big / 2, 0])
-            part = part + (tray ^ tongue ^ lower)
-        if i > 0:
-            notch = m3d.Manifold.cube([p.lap, big, p.floor / 2]).translate([x0, -big / 2, 0])
-            part = part - notch
-        parts.append(part)
+    for j in range(ny):
+        for i in range(nx):
+            x0, x1, y0, y1 = xs[i], xs[i + 1], ys[j], ys[j + 1]
+            part = tray ^ box(x0, x1, y0, y1)
+            if i < nx - 1:  # tongue towards +x
+                part = part + (tray ^ box(x1, x1 + p.lap, y0, y1) ^ lower)
+            if j < ny - 1:  # tongue towards +y
+                part = part + (tray ^ box(x0, x1, y1, y1 + p.lap) ^ lower)
+            if i > 0:       # notch for the tongue coming from -x
+                part = part - box(x0, x0 + p.lap, y0 - p.lap, y1 + p.lap, 0, half)
+            if j > 0:       # notch for the tongue coming from -y
+                part = part - box(x0 - p.lap, x1 + p.lap, y0, y0 + p.lap, 0, half)
+            parts.append(part)
     return parts
 
 
@@ -109,6 +120,13 @@ def main():
         ap.add_argument("--" + key, type=type(value), default=value)
     ap.add_argument("--out", default="tray")
     p = ap.parse_args()
+    if p.bed > 0:
+        # Each part (plus a lap tongue) must fit the bed with a 5 mm margin.
+        import math
+        usable = p.bed - 5 - p.lap
+        p.split_x = max(1, math.ceil((p.length + 2 * p.flange) / usable))
+        p.split_y = max(1, math.ceil((p.width + 2 * p.flange) / usable))
+        print(f"bed {p.bed:.0f} mm -> {p.split_x} x {p.split_y} parts")
 
     parts = split_parts(build(p), p)
     for i, part in enumerate(parts, 1):
