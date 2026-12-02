@@ -39,11 +39,16 @@ DEFAULTS = dict(
     segments=48,       # roundness of the corners
     trap_len=130.0,    # waste trap: footprint length from the end wall - ESTIMATE
     trap_h=55.0,       # waste trap: ramp height at the end wall - ESTIMATE
-    trap_t=2.4,        # waste trap: panel thickness
+    trap_t=2.4,        # waste trap: frame wall thickness
     trap_gap=1.0,      # waste trap: clearance to the tray walls on each side
-    plate_w=30.0,      # metal plate pocket (2 per ramp): width - ESTIMATE
-    plate_l=15.0,      # metal plate pocket: length along the ramp - ESTIMATE
-    plate_d=1.2,       # metal plate pocket: depth
+    flap_t=3.4,        # moving lid thickness
+    knuckle_d=7.0,     # hinge knuckle diameter
+    knuckles=5,        # hinge knuckles per half-unit (frame/lid alternate)
+    hinge_gap=0.4,     # play between hinge parts
+    axle_d=1.9,        # hinge axle hole (1.75 mm filament as the axle)
+    washer_d=16.0,     # steel washer glued in the lid (M8 washer: 16 mm) - magnets grab it
+    washer_t=1.6,      # steel washer thickness
+    washer_pos=0.5,    # washer position along the lid (0 = hinge, 1 = low edge) - ESTIMATE
 )
 
 
@@ -82,34 +87,81 @@ def build(p):
     return tray
 
 
-def build_trap(p):
-    """One end 'waste trap': a ramp panel rising from the litter bed to the end
-    wall, with triangular side cheeks, open underneath (the waste pocket), and
-    two shallow pockets on top to glue the original metal plates back in.
-    Printed on its side (cheek on the bed) it needs no supports."""
+def trap_dims(p):
+    """Each end trap is made of 2 identical half-units side by side (each fits
+    the bed). Returns the per-unit width and the hinge geometry."""
     inner_w = p.width - 2 * p.taper - 2 * p.wall - 2 * p.trap_gap
+    unit_w = inner_w / 2 - 0.5
+    r = p.knuckle_d / 2
+    ax = p.trap_len - p.trap_t - r          # hinge axis, x (0 = low edge)
+    az = p.trap_h - r                       # hinge axis, z
+    # Aim the lid's low edge a lid-thickness above the floor so it never drags.
+    slope = math.atan2(az - p.flap_t, ax)
+    flap_len = math.hypot(ax, az - p.flap_t) - 1.0
+    return unit_w, r, ax, az, slope, flap_len
+
+
+def _y_bar(x, z, radius, y0, y1, segments=32):
+    """Cylinder along Y from y0 to y1, axis at (x, z)."""
+    return (m3d.Manifold.cylinder(y1 - y0, radius, circular_segments=segments)
+            .rotate([-90, 0, 0]).translate([x, y0, z]))
+
+
+def _hinge_segments(width, count, gap):
+    """Split [-width/2, width/2] into `count` knuckle segments separated by `gap`."""
+    seg = (width - (count - 1) * gap) / count
+    return [(-width / 2 + i * (seg + gap), -width / 2 + i * (seg + gap) + seg) for i in range(count)]
+
+
+def build_trap_frame(p):
+    """Fixed part of a waste-trap half-unit: two triangular cheeks, a back
+    plate against the tray end wall, and the frame's hinge knuckles."""
+    unit_w, r, ax, az, slope, flap_len = trap_dims(p)
     L, H, t = p.trap_len, p.trap_h, p.trap_t
-    # Side profile in the XZ plane: x = 0 at the low edge, x = L at the end wall.
     tri = m3d.CrossSection([[(0, 0), (L, 0), (L, H)]])
-    slope = math.atan2(H, L)
-    # Ramp panel = the triangle minus the same triangle shifted down by the panel thickness.
-    shift = t / math.cos(slope)
-    panel2d = tri - tri.translate([0, -shift])
-    # Flat foot at the low edge instead of a knife edge (stronger, prints cleanly).
-    panel2d = panel2d + m3d.CrossSection.square([3 * t, t])
-    def along_y(cs, depth, y0):
-        # Extrude a XZ profile along Y (from y0 to y0 + depth).
-        return m3d.Manifold.extrude(cs, depth).rotate([90, 0, 0]).translate([0, y0 + depth, 0])
-    trap = along_y(panel2d, inner_w, -inner_w / 2)
-    cheek = along_y(tri, t, -inner_w / 2) + along_y(tri, t, inner_w / 2 - t)
-    trap = trap + cheek
-    # Two plate pockets, centred on the ramp, at a quarter from each side.
-    for yc in (-inner_w / 4, inner_w / 4):
-        pocket = m3d.Manifold.cube([p.plate_l, p.plate_w, 2 * p.plate_d], center=True)
-        xm = L * 0.6
-        pocket = pocket.rotate([0, -math.degrees(slope), 0]).translate([xm, yc, xm * H / L])
-        trap = trap - pocket
-    return trap
+
+    def along_y(cs, y0, y1):
+        return m3d.Manifold.extrude(cs, y1 - y0).rotate([90, 0, 0]).translate([0, y1, 0])
+
+    frame = along_y(tri, -unit_w / 2, -unit_w / 2 + t) + along_y(tri, unit_w / 2 - t, unit_w / 2)
+    frame = frame + m3d.Manifold.cube([t, unit_w, H]).translate([L - t, -unit_w / 2, 0])
+    segs = _hinge_segments(unit_w - 2 * t, p.knuckles, p.hinge_gap)
+    for i, (y0, y1) in enumerate(segs):
+        if i % 2 == 0:  # even segments belong to the frame
+            frame = frame + _y_bar(ax, az, r, y0, y1)
+            # web joining the knuckle to the back plate
+            frame = frame + m3d.Manifold.cube([L - t - ax + 0.01, y1 - y0, 2 * r]).translate([ax, y0, az - r])
+    if p.axle_d > 0:
+        frame = frame - _y_bar(ax, az, p.axle_d / 2, -unit_w, unit_w)
+    return frame
+
+
+def build_trap_flap(p, assembled=False):
+    """Moving part of a half-unit: the sloped lid, hinged on the wall side, with
+    a pocket on top for a steel washer (the machine's magnets lift it there,
+    like the original metal plates). Built flat for printing; assembled=True
+    places it in its closed position on the frame."""
+    unit_w, r, ax, az, slope, flap_len = trap_dims(p)
+    t, ft = p.trap_t, p.flap_t
+    width = unit_w - 2 * t - 2 * p.hinge_gap
+    # Flat, print orientation: hinge axis along Y at (0, r), plate towards +x.
+    flap = m3d.Manifold.cube([flap_len, width, ft]).translate([0, -width / 2, 0])
+    segs = _hinge_segments(unit_w - 2 * t, p.knuckles, p.hinge_gap)
+    for i, (y0, y1) in enumerate(segs):
+        if i % 2 == 1:  # odd segments belong to the flap
+            flap = flap + _y_bar(0, r, r, y0 + p.hinge_gap / 2, y1 - p.hinge_gap / 2)
+    # Clear the frame's knuckles (plus play) out of the plate.
+    for i, (y0, y1) in enumerate(segs):
+        if i % 2 == 0:
+            flap = flap - _y_bar(0, r, r + p.hinge_gap, y0 - p.hinge_gap, y1 + p.hinge_gap)
+    if p.axle_d > 0:
+        flap = flap - _y_bar(0, r, p.axle_d / 2, -unit_w, unit_w)
+    pocket = m3d.Manifold.cylinder(p.washer_t + 0.2, p.washer_d / 2 + 0.2, circular_segments=48)
+    flap = flap - pocket.translate([flap_len * p.washer_pos, 0, ft - p.washer_t - 0.2 + 0.01])
+    if assembled:
+        flap = (flap.translate([0, 0, -r]).rotate([0, 0, 180])
+                .rotate([0, -math.degrees(slope), 0]).translate([ax, 0, az]))
+    return flap
 
 
 def split_parts(tray, p):
@@ -163,16 +215,20 @@ def main():
     if p.proto > 0:
         k = p.proto
         for key in ("length", "width", "height", "taper", "radius", "flange", "trap_len", "trap_h",
-                    "plate_w", "plate_l"):
+                    "knuckle_d", "washer_d"):
             setattr(p, key, getattr(p, key) * k)
         # Keep walls printable at small scale.
-        p.wall, p.floor, p.trap_t, p.flange_t, p.plate_d = 1.2, 1.2, 1.2, 1.2, 0.6
+        p.wall, p.floor, p.trap_t, p.flange_t, p.flap_t, p.washer_t = 1.2, 1.2, 1.2, 1.2, 1.4, 0.6
+        p.knuckles, p.hinge_gap, p.axle_d = 3, 0.3, 0.0
         p.trap_gap = max(0.4, p.trap_gap * k)
         tray = build(p)
-        trap = build_trap(p)
+        unit_w = trap_dims(p)[0]
+        unit = build_trap_frame(p) + build_trap_flap(p, assembled=True)
         end_x = p.length / 2 - p.taper - p.wall - p.trap_gap
-        tray = tray + trap.translate([end_x - p.trap_len, 0, p.floor])
-        tray = tray + trap.rotate([0, 0, 180]).translate([-(end_x - p.trap_len), 0, p.floor])
+        for yc in (-(unit_w / 2 + 0.25), unit_w / 2 + 0.25):
+            u = unit.translate([0, yc, 0])
+            tray = tray + u.translate([end_x - p.trap_len, 0, p.floor])
+            tray = tray + u.rotate([0, 0, 180]).translate([-(end_x - p.trap_len), 0, p.floor])
         mesh = to_trimesh(tray)
         name = f"{p.out}_proto.stl"
         mesh.export(name)
@@ -186,12 +242,11 @@ def main():
         p.split_y = max(1, math.ceil((p.width + 2 * p.flange) / usable))
         print(f"bed {p.bed:.0f} mm -> {p.split_x} x {p.split_y} parts")
 
-    trap = to_trimesh(build_trap(p))
-    trap.export(f"{p.out}_waste_trap.stl")
-    x, y, z = trap.extents
-    print(f"{p.out}_waste_trap.stl (print 2): {x:.0f} x {y:.0f} x {z:.0f} mm, watertight={trap.is_watertight}")
-    if max(x, y) > p.bed > 0:
-        print("  note: the trap is wider than the bed - print it in 2 halves or rotate it diagonally")
+    for label, part in (("waste_trap_frame", build_trap_frame(p)), ("waste_trap_lid", build_trap_flap(p))):
+        mesh = to_trimesh(part)
+        mesh.export(f"{p.out}_{label}.stl")
+        x, y, z = mesh.extents
+        print(f"{p.out}_{label}.stl (print 4): {x:.0f} x {y:.0f} x {z:.0f} mm, watertight={mesh.is_watertight}")
     parts = split_parts(build(p), p)
     for i, part in enumerate(parts, 1):
         name = f"{p.out}.stl" if len(parts) == 1 else f"{p.out}_part{i}.stl"
