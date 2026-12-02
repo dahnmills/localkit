@@ -111,10 +111,10 @@ docker compose run --rm mosquitto mosquitto_passwd -c -b /mosquitto/config/passw
 docker compose run --rm mosquitto mosquitto_passwd -b /mosquitto/config/passwd homeassistant "$(grep ^MQTT_HA_PASSWORD= .env | cut -d= -f2)"
 ```
 
-Droits du fichier (Mosquitto exige `root` et `0700`) :
+Droits du fichier (Mosquitto lit le fichier avec son propre compte ; ignore les avertissements « owner is not root ») :
 
 ```bash
-docker compose run --rm mosquitto sh -c "chown root:root /mosquitto/config/passwd && chmod 0700 /mosquitto/config/passwd"
+docker compose run --rm mosquitto sh -c "chown mosquitto:mosquitto /mosquitto/config/passwd && chmod 0700 /mosquitto/config/passwd"
 ```
 
 Vérifie (2 lignes : `localkit`, `homeassistant`) :
