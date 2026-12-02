@@ -1,12 +1,12 @@
 # LocalKit + Home Assistant + Mosquitto + AdGuard Home on a single Raspberry Pi 4.
 # See README.fr.md in this folder for the full walkthrough.
 #
-# Network model: the Pi has 3 LAN IPs (see README):
+# Network model (see README):
 #   PI_IP        -> Home Assistant (8123), Mosquitto (1883), AdGuard (53 + UI 3000)
-#   LOCALKIT_IP  -> LocalKit HTTP/HTTPS (80/443) - the devices' "Petkit API"
-#   BROKER_IP    -> LocalKit broker (443)        - the devices' "Petkit MQTT"
-# The devices connect on fixed ports, so LocalKit and the broker each need
-# their own IP to both own port 443.
+#   LOCALKIT_IP  -> LocalKit HTTP/HTTPS (80/443) - the devices' "Petkit API".
+#                   Usually the same as PI_IP (nothing else on the Pi uses 80/443).
+#   BROKER_IP    -> LocalKit broker (443) - the devices' "Petkit MQTT".
+#                   Must be a second IP: LocalKit already owns 443 on PI_IP.
 
 services:
   homeassistant:

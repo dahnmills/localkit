@@ -2,19 +2,20 @@
 
 Home Assistant + Mosquitto + AdGuard Home (DNS) + LocalKit (avec le diagnostic du bac de la Purobot Crystal), sur un seul Raspberry Pi 4 avec Docker.
 
-> Basé sur la doc officielle (https://localkit.io/overview/installation.html). Seule différence : la doc officielle donne une IP à LocalKit et au broker via un réseau `macvlan` ; ici on ajoute 2 IP au Pi lui-même. C'est plus simple et ça permet à LocalKit de joindre Mosquitto sur le Pi sans bidouille.
+> Basé sur la doc officielle (https://localkit.io/overview/installation.html). Seule différence : la doc officielle donne une IP à LocalKit et au broker via un réseau `macvlan` ; ici LocalKit utilise l'IP du Pi et on ajoute au Pi une 2e IP pour le broker. C'est plus simple et ça permet à LocalKit de joindre Mosquitto sur le Pi sans bidouille.
 
 ## Ce qu'il te faut
 
 - Raspberry Pi 4 (8 Go) + **SSD USB** (plus fiable qu'une carte SD) + alim officielle
 - Pi branché **en Ethernet** sur la box
-- **3 adresses IP libres** sur ton réseau, hors de la plage DHCP de la box. Exemple utilisé partout ici (adapte si ta box est en `192.168.0.x`, etc.) :
+- **2 adresses IP** sur ton réseau. Exemple utilisé partout ici (adapte si ta box est en `192.168.0.x`, etc.) :
 
 | IP | Rôle |
 |---|---|
-| `192.168.1.10` | Le Pi : Home Assistant, Mosquitto, AdGuard |
-| `192.168.1.11` | LocalKit (remplace l'API Petkit pour les appareils) |
-| `192.168.1.12` | Broker LocalKit (remplace le MQTT Petkit) |
+| `192.168.1.8` | Le Pi : Home Assistant, Mosquitto, AdGuard **et LocalKit** |
+| `192.168.1.50` | Broker LocalKit (remplace le MQTT Petkit) |
+
+Pourquoi 2 : la litière attend LocalKit et le broker tous les deux sur le port 443, et une IP ne peut en servir qu'un.
 
 ## 1. Installer Raspberry Pi OS
 
@@ -33,31 +34,32 @@ ssh ton-utilisateur@domotique.local
 sudo apt update && sudo apt full-upgrade -y
 ```
 
-## 2. Donner 3 IP fixes au Pi
+## 2. IP fixe du Pi + IP du broker
 
-Repère le nom de la connexion Ethernet :
+1. **IP du Pi (dans la box, quelques clics)** : interface de la box → Réseau → DHCP → **Baux statiques**, attribue une IP fixe à `domotique` (exemple : `192.168.1.8`).
+2. **IP du broker** : choisis une IP libre **hors de la plage DHCP** de la box (sur une Livebox, la plage est souvent `.100` à `.250` : prends par exemple `192.168.1.50`). Vérifie qu'elle est libre :
+
+```bash
+ping -c1 -W1 192.168.1.50 >/dev/null && echo OCCUPÉE || echo libre
+```
+
+3. Repère le nom de la connexion réseau du Pi (la ligne `wlan0` en Wi-Fi, `eth0` en câble) :
 
 ```bash
 nmcli -t -f NAME,DEVICE con show
 ```
 
-Remplace `NOM` par le nom affiché devant `eth0` (souvent `Wired connection 1` ou `netplan-eth0`), et `192.168.1.1` par l'IP de ta box :
+4. Ajoute l'IP du broker (remplace `NOM` ; `wifi.powersave 2` évite que le Wi-Fi s'endorme, retire-le en Ethernet) :
 
 ```bash
-sudo nmcli con mod "NOM" ipv4.method manual ipv4.addresses "192.168.1.10/24,192.168.1.11/24,192.168.1.12/24" ipv4.gateway 192.168.1.1 ipv4.dns "1.1.1.1"
+sudo nmcli con mod "NOM" +ipv4.addresses 192.168.1.50/24 wifi.powersave 2 && sudo nmcli con up "NOM"
 ```
+
+5. Vérifie que les 2 IP apparaissent (`wlan0` ou `eth0`) :
 
 ```bash
-sudo nmcli con up "NOM"
+ip -4 addr show wlan0
 ```
-
-Vérifie que les 3 IP apparaissent :
-
-```bash
-ip -4 addr show eth0
-```
-
-> Ta session SSH peut couper si l'IP du Pi change : reconnecte-toi sur `192.168.1.10`.
 
 ## 3. Installer Docker
 
@@ -91,7 +93,7 @@ echo "GARAGE_SECRET_KEY=$(openssl rand -hex 32)"
 echo "GARAGE_RPC_SECRET=$(openssl rand -hex 32)"
 ```
 
-Vérifie aussi `PI_IP`, `LOCALKIT_IP`, `BROKER_IP` et `TZ` dans `.env`.
+Vérifie aussi `PI_IP`, `LOCALKIT_IP` (= l'IP du Pi), `BROKER_IP` et `TZ` dans `.env`.
 
 ## 5. Créer les utilisateurs MQTT
 
@@ -123,18 +125,18 @@ Tous les services doivent être `running`. En cas de souci : `docker compose log
 
 C'est ce qui fait croire aux appareils Petkit qu'ils parlent au cloud Petkit alors qu'ils parlent à LocalKit.
 
-1. Ouvre `http://192.168.1.10:3000` et suis l'assistant.
+1. Ouvre `http://192.168.1.8:3000` et suis l'assistant.
    - Interface web : **port 3000** (surtout pas 80).
    - Serveur DNS : port 53, toutes interfaces.
 2. **Filtres → Réécritures DNS**, ajoute :
 
 | Domaine | Réponse |
 |---|---|
-| `api.eu-pet.com` | `192.168.1.11` |
-| `api-eu.petkt.com` | `192.168.1.11` |
-| `*.iot-as-mqtt.eu-central-1.aliyuncs.com` | `192.168.1.12` |
+| `api.eu-pet.com` | `192.168.1.8` |
+| `api-eu.petkt.com` | `192.168.1.8` |
+| `*.iot-as-mqtt.eu-central-1.aliyuncs.com` | `192.168.1.50` |
 
-3. Sur ta **box** : dans les réglages DHCP, mets `192.168.1.10` comme serveur DNS, puis redémarre la litière pour qu'elle le prenne.
+3. Sur ta **box** : dans les réglages DHCP, mets `192.168.1.8` comme serveur DNS, puis redémarre la litière pour qu'elle le prenne.
 
 > La région `eu-central-1` peut varier selon l'appareil. Vérifie dans les logs AdGuard (Journal des requêtes) quels domaines la litière demande.
 
@@ -146,11 +148,11 @@ Crée ton compte admin :
 docker exec -it localkit php artisan make:filament-user
 ```
 
-Interface : `http://192.168.1.10:8080`
+Interface : `http://192.168.1.8:8080`
 
 ## 9. Home Assistant
 
-1. Ouvre `http://192.168.1.10:8123` et crée ton compte.
+1. Ouvre `http://192.168.1.8:8123` et crée ton compte.
 2. **Paramètres → Appareils et services → Ajouter → MQTT** :
    - Broker : `localhost`, port `1883`
    - Utilisateur `homeassistant` + son mot de passe
@@ -161,7 +163,7 @@ Interface : `http://192.168.1.10:8080`
 La T7 ne se met pas à jour par OTA : elle se « décloude » via telnet. **Suis la page officielle**, qui est à jour : https://localkit.io/devices/purobot-crystal.html
 
 En résumé :
-1. Dans LocalKit, ajoute le sous-domaine de l'appareil, puis la réécriture DNS correspondante vers `192.168.1.12` dans AdGuard.
+1. Dans LocalKit, ajoute le sous-domaine de l'appareil, puis la réécriture DNS correspondante vers `192.168.1.50` dans AdGuard.
 2. Bloque dans AdGuard l'adresse MQTT cloud d'origine de l'appareil **avant** l'étape suivante.
 3. Connecte-toi en telnet à la litière (identifiants sur la page officielle) et lance le script d'installation LocalKit, puis redémarre.
 
