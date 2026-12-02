@@ -97,14 +97,30 @@ Vérifie aussi `PI_IP`, `LOCALKIT_IP` (= l'IP du Pi), `BROKER_IP` et `TZ` dans `
 
 ## 5. Créer les utilisateurs MQTT
 
-Deux utilisateurs (la doc LocalKit recommande de séparer) : `localkit` (mot de passe = `MQTT_LOCALKIT_PASSWORD` du `.env`) et `homeassistant` (choisis-en un).
+Deux utilisateurs (la doc LocalKit recommande de séparer) : `localkit` et `homeassistant`. Les mots de passe sont lus dans le `.env`.
 
 ```bash
-docker compose run --rm mosquitto mosquitto_passwd -c -b /mosquitto/config/passwd localkit "COLLE_MQTT_LOCALKIT_PASSWORD"
+echo "MQTT_HA_PASSWORD=$(openssl rand -hex 12)" >> .env
 ```
 
 ```bash
-docker compose run --rm mosquitto mosquitto_passwd -b /mosquitto/config/passwd homeassistant "MOT_DE_PASSE_HA"
+docker compose run --rm mosquitto mosquitto_passwd -c -b /mosquitto/config/passwd localkit "$(grep ^MQTT_LOCALKIT_PASSWORD= .env | cut -d= -f2)"
+```
+
+```bash
+docker compose run --rm mosquitto mosquitto_passwd -b /mosquitto/config/passwd homeassistant "$(grep ^MQTT_HA_PASSWORD= .env | cut -d= -f2)"
+```
+
+Droits du fichier (Mosquitto exige `root` et `0700`) :
+
+```bash
+docker compose run --rm mosquitto sh -c "chown root:root /mosquitto/config/passwd && chmod 0700 /mosquitto/config/passwd"
+```
+
+Vérifie (2 lignes : `localkit`, `homeassistant`) :
+
+```bash
+sudo cut -d: -f1 mosquitto/passwd
 ```
 
 ## 6. Lancer tout
