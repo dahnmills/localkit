@@ -176,6 +176,12 @@ class Device implements DeviceDefinition, Snapshot, BluetoothProxyInterface
             sprintf('/sys/%s/%s/thing/event/clean_over/post', $this->device->productKey(), $this->device->deviceName()) => function (DeviceModel $device, string $topic, stdClass|null $message) {
                 $state = json_decode($message?->params?->state, false);
 
+                // clean_over also reports refused cleanings (e.g. tray not recognised).
+                SandtrayDiagnostics::log('clean_over', [
+                    'device_id' => $device->id,
+                    'params' => $message?->params,
+                ]);
+
                 $device->update([
                     'error' => $this->prepareErrorReporting($state),
                     'configuration' => $this->updateConfiguration($state)
@@ -689,7 +695,9 @@ class Device implements DeviceDefinition, Snapshot, BluetoothProxyInterface
     {
         $error = null;
 
-        if ($state?->door == 0) {
+        // Not every event carries `door` (clean_over on firmware 420 doesn't);
+        // reading it unguarded threw and aborted the whole state update.
+        if (isset($state->door) && $state->door == 0) {
             $error = 'door_closed';
         }
 
