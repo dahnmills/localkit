@@ -16,16 +16,17 @@ Usage:
 Writes tray.stl (or tray_part1.stl, tray_part2.stl ... when split).
 """
 import argparse
+import math
 
 import manifold3d as m3d
 import numpy as np
 import trimesh
 
 DEFAULTS = dict(
-    length=380.0,      # outer length at the rim (excluding flange)
-    width=280.0,       # outer width at the rim (excluding flange)
-    height=55.0,       # total height, floor to rim
-    taper=3.0,         # how much narrower the bottom is on each side
+    length=685.0,      # outer length at the rim (excluding flange) - measured
+    width=375.0,       # outer width at the rim (excluding flange) - measured
+    height=60.0,       # total height, floor to rim - ESTIMATE
+    taper=5.0,         # how much narrower the bottom is on each side - ESTIMATE
     wall=2.4,          # wall thickness (6 lines with a 0.4 mm nozzle)
     floor=2.0,         # floor thickness
     radius=18.0,       # outer corner radius at the rim
@@ -36,6 +37,13 @@ DEFAULTS = dict(
     bed=0.0,           # printer bed size (square); >0 picks split_x/split_y automatically
     lap=12.0,          # lap joint length at each seam
     segments=48,       # roundness of the corners
+    trap_len=130.0,    # waste trap: footprint length from the end wall - ESTIMATE
+    trap_h=55.0,       # waste trap: ramp height at the end wall - ESTIMATE
+    trap_t=2.4,        # waste trap: panel thickness
+    trap_gap=1.0,      # waste trap: clearance to the tray walls on each side
+    plate_w=30.0,      # metal plate pocket (2 per ramp): width - ESTIMATE
+    plate_l=15.0,      # metal plate pocket: length along the ramp - ESTIMATE
+    plate_d=1.2,       # metal plate pocket: depth
 )
 
 
@@ -72,6 +80,36 @@ def build(p):
                 - rounded_rect(L - 2 * p.wall, W - 2 * p.wall, p.radius - p.wall, p.segments))
         tray = tray + m3d.Manifold.extrude(ring, p.flange_t).translate([0, 0, H - p.flange_t])
     return tray
+
+
+def build_trap(p):
+    """One end 'waste trap': a ramp panel rising from the litter bed to the end
+    wall, with triangular side cheeks, open underneath (the waste pocket), and
+    two shallow pockets on top to glue the original metal plates back in.
+    Printed on its side (cheek on the bed) it needs no supports."""
+    inner_w = p.width - 2 * p.taper - 2 * p.wall - 2 * p.trap_gap
+    L, H, t = p.trap_len, p.trap_h, p.trap_t
+    # Side profile in the XZ plane: x = 0 at the low edge, x = L at the end wall.
+    tri = m3d.CrossSection([[(0, 0), (L, 0), (L, H)]])
+    slope = math.atan2(H, L)
+    # Ramp panel = the triangle minus the same triangle shifted down by the panel thickness.
+    shift = t / math.cos(slope)
+    panel2d = tri - tri.translate([0, -shift])
+    # Flat foot at the low edge instead of a knife edge (stronger, prints cleanly).
+    panel2d = panel2d + m3d.CrossSection.square([3 * t, t])
+    def along_y(cs, depth, y0):
+        # Extrude a XZ profile along Y (from y0 to y0 + depth).
+        return m3d.Manifold.extrude(cs, depth).rotate([90, 0, 0]).translate([0, y0 + depth, 0])
+    trap = along_y(panel2d, inner_w, -inner_w / 2)
+    cheek = along_y(tri, t, -inner_w / 2) + along_y(tri, t, inner_w / 2 - t)
+    trap = trap + cheek
+    # Two plate pockets, centred on the ramp, at a quarter from each side.
+    for yc in (-inner_w / 4, inner_w / 4):
+        pocket = m3d.Manifold.cube([p.plate_l, p.plate_w, 2 * p.plate_d], center=True)
+        xm = L * 0.6
+        pocket = pocket.rotate([0, -math.degrees(slope), 0]).translate([xm, yc, xm * H / L])
+        trap = trap - pocket
+    return trap
 
 
 def split_parts(tray, p):
@@ -111,7 +149,7 @@ def split_parts(tray, p):
 def to_trimesh(manifold):
     mesh = manifold.to_mesh()
     return trimesh.Trimesh(vertices=np.asarray(mesh.vert_properties)[:, :3],
-                           faces=np.asarray(mesh.tri_verts), process=True)
+                           faces=np.asarray(mesh.tri_verts), process=False)
 
 
 def main():
@@ -119,15 +157,41 @@ def main():
     for key, value in DEFAULTS.items():
         ap.add_argument("--" + key, type=type(value), default=value)
     ap.add_argument("--out", default="tray")
+    ap.add_argument("--proto", type=float, default=0.0,
+                    help="scale (e.g. 0.35): print ONE small assembled model to check the shape")
     p = ap.parse_args()
+    if p.proto > 0:
+        k = p.proto
+        for key in ("length", "width", "height", "taper", "radius", "flange", "trap_len", "trap_h",
+                    "plate_w", "plate_l"):
+            setattr(p, key, getattr(p, key) * k)
+        # Keep walls printable at small scale.
+        p.wall, p.floor, p.trap_t, p.flange_t, p.plate_d = 1.2, 1.2, 1.2, 1.2, 0.6
+        p.trap_gap = max(0.4, p.trap_gap * k)
+        tray = build(p)
+        trap = build_trap(p)
+        end_x = p.length / 2 - p.taper - p.wall - p.trap_gap
+        tray = tray + trap.translate([end_x - p.trap_len, 0, p.floor])
+        tray = tray + trap.rotate([0, 0, 180]).translate([-(end_x - p.trap_len), 0, p.floor])
+        mesh = to_trimesh(tray)
+        name = f"{p.out}_proto.stl"
+        mesh.export(name)
+        x, y, z = mesh.extents
+        print(f"{name} (scale {k}): {x:.0f} x {y:.0f} x {z:.0f} mm, watertight={mesh.is_watertight}")
+        return
     if p.bed > 0:
         # Each part (plus a lap tongue) must fit the bed with a 5 mm margin.
-        import math
         usable = p.bed - 5 - p.lap
         p.split_x = max(1, math.ceil((p.length + 2 * p.flange) / usable))
         p.split_y = max(1, math.ceil((p.width + 2 * p.flange) / usable))
         print(f"bed {p.bed:.0f} mm -> {p.split_x} x {p.split_y} parts")
 
+    trap = to_trimesh(build_trap(p))
+    trap.export(f"{p.out}_waste_trap.stl")
+    x, y, z = trap.extents
+    print(f"{p.out}_waste_trap.stl (print 2): {x:.0f} x {y:.0f} x {z:.0f} mm, watertight={trap.is_watertight}")
+    if max(x, y) > p.bed > 0:
+        print("  note: the trap is wider than the bed - print it in 2 halves or rotate it diagonally")
     parts = split_parts(build(p), p)
     for i, part in enumerate(parts, 1):
         name = f"{p.out}.stl" if len(parts) == 1 else f"{p.out}_part{i}.stl"
