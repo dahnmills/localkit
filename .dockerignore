@@ -1,0 +1,2 @@
+# Keep the Raspberry Pi deployment folder (runtime data, .env secrets) out of the image
+deploy/

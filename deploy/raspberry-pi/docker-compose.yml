@@ -1,0 +1,125 @@
+# LocalKit + Home Assistant + Mosquitto + AdGuard Home on a single Raspberry Pi 4.
+# See README.fr.md in this folder for the full walkthrough.
+#
+# Network model: the Pi has 3 LAN IPs (see README):
+#   PI_IP        -> Home Assistant (8123), Mosquitto (1883), AdGuard (53 + UI 3000)
+#   LOCALKIT_IP  -> LocalKit HTTP/HTTPS (80/443) - the devices' "Petkit API"
+#   BROKER_IP    -> LocalKit broker (443)        - the devices' "Petkit MQTT"
+# The devices connect on fixed ports, so LocalKit and the broker each need
+# their own IP to both own port 443.
+
+services:
+  homeassistant:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    container_name: homeassistant
+    network_mode: host
+    volumes:
+      - ./data/homeassistant:/config
+      - /etc/localtime:/etc/localtime:ro
+      - /run/dbus:/run/dbus:ro
+    environment:
+      - TZ=${TZ}
+    restart: unless-stopped
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: mosquitto
+    ports:
+      - "${PI_IP}:1883:1883"
+      - "127.0.0.1:1883:1883"
+    volumes:
+      - ./mosquitto:/mosquitto/config
+      - ./data/mosquitto/data:/mosquitto/data
+    networks:
+      - localkit
+    restart: unless-stopped
+
+  adguardhome:
+    image: adguard/adguardhome:latest
+    container_name: adguardhome
+    network_mode: host
+    volumes:
+      - ./data/adguard/work:/opt/adguardhome/work
+      - ./data/adguard/conf:/opt/adguardhome/conf
+    restart: unless-stopped
+
+  localkit:
+    # Built from this fork (includes the T7 sand tray diagnostics).
+    # To use the upstream image instead: image: ghcr.io/dwyschka/localkit:main
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    container_name: localkit
+    cap_add:
+      - NET_BIND_SERVICE
+    ports:
+      - "${LOCALKIT_IP}:80:80"
+      - "${LOCALKIT_IP}:443:443"
+      - "${PI_IP}:8080:80"   # Web UI from your browser: http://PI_IP:8080
+    environment:
+      - APP_KEY=${APP_KEY}
+      - APP_TIMEZONE=${TZ}
+      - DB_CONNECTION=sqlite
+      - DB_DATABASE=/var/www/html/storage/database/localkit.sqlite
+      - LOCALKIT_GO2RTC_ENABLE=true
+      - PETKIT_LOCAL_IP=${LOCALKIT_IP}
+      - LOCALKIT_BROKER_HOST=localkit-broker
+      - LOCALKIT_BROKER_PORT=443
+      - HOMEASSISTANT_HOST=mosquitto
+      - HOMEASSISTANT_PORT=1883
+      - HOMEASSISTANT_CLIENT_ID=localkit
+      - HOMEASSISTANT_AUTH_USERNAME=localkit
+      - HOMEASSISTANT_AUTH_PASSWORD=${MQTT_LOCALKIT_PASSWORD}
+      - BYPASS_AUTH=false
+      - LOCALKIT_STORAGE_ENABLE=true
+      - LOCALKIT_STORAGE_ENDPOINT=http://${LOCALKIT_IP}
+      - LOCALKIT_S3_ENDPOINT=http://localkit-storage:3900
+      - LOCALKIT_S3_REGION=garage
+      - LOCALKIT_S3_BUCKET=localkit
+      - LOCALKIT_S3_KEY=${GARAGE_ACCESS_KEY}
+      - LOCALKIT_S3_SECRET=${GARAGE_SECRET_KEY}
+      - LOCALKIT_SANDTRAY_DIAGNOSTICS=true
+    volumes:
+      - localkit-database:/var/www/html/storage/database
+      - localkit-logs:/var/www/html/storage/logs
+    networks:
+      - localkit
+    depends_on:
+      - localkit-storage
+      - mosquitto
+    restart: unless-stopped
+
+  localkit-broker:
+    image: ghcr.io/dwyschka/localkit-broker:main
+    container_name: localkit-broker
+    ports:
+      - "${BROKER_IP}:443:443"
+    environment:
+      - LOCALKIT=http://localkit
+    networks:
+      - localkit
+    restart: unless-stopped
+
+  localkit-storage:
+    image: dxflrs/garage:v2.3.0
+    container_name: localkit-storage
+    command: /garage server --single-node --default-bucket
+    volumes:
+      - ./garage/garage.toml:/etc/garage.toml:ro
+      - ./data/garage/meta:/var/lib/garage/meta
+      - ./data/garage/data:/var/lib/garage/data
+    environment:
+      GARAGE_DEFAULT_ACCESS_KEY: ${GARAGE_ACCESS_KEY}
+      GARAGE_DEFAULT_SECRET_KEY: ${GARAGE_SECRET_KEY}
+      GARAGE_DEFAULT_BUCKET: localkit
+      GARAGE_RPC_SECRET: ${GARAGE_RPC_SECRET}
+    networks:
+      - localkit
+    restart: unless-stopped
+
+volumes:
+  localkit-database:
+  localkit-logs:
+
+networks:
+  localkit:
